@@ -15,7 +15,7 @@ A top-down 2D train network game on a pale grid. Open `index.html` in a browser;
 
 - `1`–`5` Inspect, Track, Station, Line, Bulldoze. `Tab` switches surface and metro. `Esc` cancels. `Enter` opens a pending line.
 - Drag with Inspect, or right-drag, to pan. Wheel or pinch to zoom. `WASD`/arrows pan. Click the minimap to jump.
-- To add cities to an existing line, select it and press **Add stops**, click the new stations (they join at whichever end the track reaches), then **Save line**.
+- To add cities to an existing line, select it and press **Add stops**, click the new stations (they join at whichever end the track reaches, the nearer end if both do), then **Save line**.
 - `Space` pauses. `L` lines, `J` junctions, `O` goals, `G` guide. The game saves itself to local storage.
 
 ## Code

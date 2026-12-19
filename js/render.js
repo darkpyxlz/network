@@ -314,10 +314,9 @@ class Renderer {
         ctx.fillStyle = f > 0.85 ? '#cf222e' : '#1a7f37'; ctx.fillRect(x0, y0, bw * f, bh);
       }
       if (pick >= 0 && ui.pending) {
-        const r = Math.max(8, z * 0.3);
-        ctx.fillStyle = ui.pendingColor; ctx.beginPath(); ctx.arc(sx + size / 2, sy - size / 2, r, 0, 7); ctx.fill();
-        ctx.fillStyle = '#fff'; ctx.font = `700 ${Math.max(10, z * 0.36)}px system-ui, sans-serif`; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.fillText(pick + 1, sx + size / 2, sy - size / 2 + 0.5);
+        const r = Math.max(5, z * 0.2), end = pick === 0 || pick === ui.pending.length - 1;
+        ctx.fillStyle = end ? '#fff' : ui.pendingColor; ctx.strokeStyle = ui.pendingColor; ctx.lineWidth = Math.max(2, r * 0.5);
+        ctx.beginPath(); ctx.arc(sx + size / 2, sy - size / 2, r, 0, 7); ctx.fill(); ctx.stroke();
         ctx.textBaseline = 'alphabetic';
       }
     }

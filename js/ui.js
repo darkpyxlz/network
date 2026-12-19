@@ -25,7 +25,7 @@
     station: ui.layer === 'rail'
       ? { icon: 'station', name: 'Rail station', tip: `One per city, ${money(KIND.rail.station)}. People within 1 tile walk to it; metro stops next to it feed it.` }
       : { icon: 'metrostation', name: 'Metro station', tip: `${money(KIND.metro.station)}. Serves the city tiles within 2.` },
-    line: { icon: 'line', name: ui.layer === 'rail' ? 'Rail line' : 'Metro line', tip: `Click stations in order, then open the line. A train costs ${money(KIND[ui.layer].train)}.` },
+    line: { icon: 'line', name: ui.layer === 'rail' ? 'Rail line' : 'Metro line', tip: `Click stations to string them together. Each new one joins whichever end of the line it connects to. A train costs ${money(KIND[ui.layer].train)}.` },
     bulldoze: { icon: 'bulldoze', name: 'Bulldoze', tip: 'Remove track or an unused station on this layer. Refunds part of the cost.' },
   });
 
@@ -131,14 +131,17 @@
     const s = G.station(sid);
     if (!ui.pending) { ui.pending = []; ui.pendingColor = nextLineColor(); }
     const p = ui.pending;
-    if (p[p.length - 1] === sid) return;
+    if (p[0] === sid || p[p.length - 1] === sid) return;
     if (p.length) {
-      const prev = G.station(p[p.length - 1]), first = G.station(p[0]);
-      if (s.kind === 'metro' && prev.city !== s.city) { toast('A metro line stays inside one city.', 'bad'); return; }
-      // Extend from the end; if only the first stop is joined to it, extend from the start instead.
-      if (G.planLine(s.kind, [prev.id, sid])) p.push(sid);
-      else if (p.length > 1 && p[0] !== sid && G.planLine(s.kind, [sid, first.id])) p.unshift(sid);
-      else { toast(`No ${s.kind === 'rail' ? 'track' : 'tunnel'} joins ${prev.name} and ${s.name} yet.`, 'bad'); return; }
+      const last = G.station(p[p.length - 1]), first = G.station(p[0]);
+      if (s.kind === 'metro' && last.city !== s.city) { toast('A metro line stays inside one city.', 'bad'); return; }
+      // A line has two open ends: join the new stop to whichever end it connects to, the nearer one if both do.
+      const toEnd = G.planLine(s.kind, [last.id, sid]);
+      const toStart = p.length > 1 && G.planLine(s.kind, [sid, first.id]);
+      const dist = o => Math.hypot(o.x - s.x, o.y - s.y);
+      if (toEnd && (!toStart || dist(last) <= dist(first))) p.push(sid);
+      else if (toStart) p.unshift(sid);
+      else { toast(`No ${s.kind === 'rail' ? 'track' : 'tunnel'} joins ${s.name} to either end of the line yet.`, 'bad'); return; }
     } else p.push(sid);
     ui.linePreview = p.length > 1 ? G.planLine(s.kind, p) : null;
     renderToolInfo();
@@ -341,7 +344,7 @@
   function guideHTML() {
     return `<p><b>Join cities by rail, and build metros inside them.</b> Cities are the coloured patches, far apart across the map. Passengers you deliver survey more land: the dashed border moves out and new cities appear.</p>
       <h4>Surface: railways</h4>
-      <p>Place one <b>rail station</b> in each city, lay <b>rail track</b> between them and open a <b>rail line</b>. To add more cities to a line later, select the line and press <b>Add stops</b>, then click the new stations: they join at whichever end the track reaches. The map is mostly pale plains; darker ground costs more per tile (${['Plains', 'Meadow', 'Hills', 'Uplands', 'Mountains', 'Peaks'].map((n, i) => `${n} ${money(TRACK_BASE * TERRAIN[i + 1].mult)}`).join(', ')}), water needs bridges (${money(TRACK_BASE * TERRAIN[0].mult)}) and built-up city tiles cost 3×.</p>
+      <p>Place one <b>rail station</b> in each city, lay <b>rail track</b> between them and open a <b>rail line</b>. To add more cities to a line later, select the line and press <b>Add stops</b>, then click the new stations: they join at whichever end the track reaches, the nearer end if both do. The map is mostly pale plains; darker ground costs more per tile (${['Plains', 'Meadow', 'Hills', 'Uplands', 'Mountains', 'Peaks'].map((n, i) => `${n} ${money(TRACK_BASE * TERRAIN[i + 1].mult)}`).join(', ')}), water needs bridges (${money(TRACK_BASE * TERRAIN[0].mult)}) and built-up city tiles cost 3×.</p>
       <h4>Underground: metros</h4>
       <p>Press <kbd>Tab</kbd> for the metro layer. <b>Metro stations</b> serve city tiles within 2, and <b>tunnels</b> cost ${money(METRO_BASE)} a tile whatever the ground. Metro lines earn fares on their own, and a metro stop right next to the rail station is an <b>interchange</b>: everyone on that metro system can then reach the trains, so the rail station gets many more passengers.</p>
       <h4>Junctions</h4>
