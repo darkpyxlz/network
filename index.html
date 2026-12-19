@@ -1,0 +1,67 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Railgrid</title>
+<meta name="claude:search" content="Railgrid is a minimalist train network building game on a white grid map. You lay track between towns across terrain whose darker shades cost more to build on, open coloured train lines, and manage congested junctions by upgrading them to signals and flyovers. Delivering passengers earns money and expands the territory, revealing new towns and unlocking bridges, tunnels and express engines. Similar to transport tycoon and metro map building games.">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Archivo:wght@400;500;600;700;800&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+<div id="app">
+  <header id="top">
+    <div class="brand"><span class="mark"></span>Railgrid</div>
+    <div class="stat"><span class="k">Funds</span><span class="v" id="s-money">$0</span></div>
+    <div class="stat"><span class="k">Net per minute</span><span class="v" id="s-rate">$0</span></div>
+    <div class="stat wide"><span class="k" id="s-lvl-k">Territory 1</span>
+      <span class="prog"><span id="s-lvl-bar"></span></span><span class="sub" id="s-lvl">0 / 200 passengers</span></div>
+    <div class="stat"><span class="k">Day</span><span class="v" id="s-day">1</span></div>
+    <div class="speed" role="group" aria-label="Game speed">
+      <button data-speed="0" title="Pause (Space)">❚❚</button>
+      <button data-speed="1" title="Normal speed">1×</button>
+      <button data-speed="2" title="Fast">2×</button>
+      <button data-speed="4" title="Fastest">4×</button>
+    </div>
+    <button id="b-menu" class="ghost" aria-haspopup="dialog">Menu</button>
+  </header>
+
+  <main id="stage">
+    <canvas id="map" aria-label="Map"></canvas>
+    <div id="banner" hidden></div>
+    <div id="toasts" aria-live="polite"></div>
+    <div id="hoverinfo"></div>
+    <div id="dock">
+      <div id="toolopts"></div>
+      <nav id="tools" aria-label="Tools">
+        <button data-tool="inspect"><b>Inspect</b><kbd>1</kbd></button>
+        <button data-tool="track"><b>Track</b><kbd>2</kbd></button>
+        <button data-tool="line"><b>Line</b><kbd>3</kbd></button>
+        <button data-tool="bulldoze"><b>Bulldoze</b><kbd>4</kbd></button>
+      </nav>
+    </div>
+    <button id="b-panel" class="ghost">Panel</button>
+  </main>
+
+  <aside id="side">
+    <div class="tabs" role="tablist">
+      <button data-tab="details">Details</button>
+      <button data-tab="lines">Lines</button>
+      <button data-tab="junctions">Junctions</button>
+      <button data-tab="goals">Goals</button>
+    </div>
+    <div id="panel"></div>
+  </aside>
+</div>
+
+<div id="modal" hidden><div class="box" role="dialog" aria-modal="true"></div></div>
+
+<script src="js/world.js"></script>
+<script src="js/network.js"></script>
+<script src="js/sim.js"></script>
+<script src="js/render.js"></script>
+<script src="js/ui.js"></script>
+</body>
+</html>
