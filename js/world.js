@@ -68,18 +68,24 @@ const NAME_A = ['Ash', 'Bel', 'Cor', 'Dun', 'El', 'Fen', 'Gar', 'Hal', 'Ivel', '
 const NAME_B = ['ford', 'ton', 'bury', 'wick', 'field', 'ham', 'mouth', 'stead', 'vale', 'gate', 'by', 'holm', 'port',
   'well', 'moor', 'ridge', 'haven', 'dale', 'cross', 'stow', 'combe', 'ley', 'hurst', 'minster', 'thwaite', 'den'];
 
-const MAX_CITY_R = 9;
-// City radius from population: small towns are a few tiles, big cities spread toward MAX_CITY_R.
-const cityRadius = pop => Math.min(MAX_CITY_R, 0.8 + Math.sqrt(pop) / 22);
+// City radius from population, with no upper limit: a city keeps spreading as long as it grows,
+// until it meets water, peaks, another city or the edge of the world.
+const cityRadius = pop => 0.8 + Math.sqrt(pop) / 22;
 
 // Claim the tiles the city's population now fills. Returns the newly claimed tiles.
 function growCity(world, c) {
-  const r = c.r = cityRadius(c.pop), cityAt = world.cityAt, added = [];
-  for (const [t, d] of c.cand) {
-    if (d >= r) break;
-    if (cityAt[t] === c.id) continue;
+  const r = c.r = cityRadius(c.pop), added = [], { cityAt, terrain, seed } = world;
+  if (c.frac && c.scanned != null && r - c.scanned < 0.25) return added;
+  c.scanned = r;
+  const R = Math.ceil(r + 1);
+  for (let dy = -R; dy <= R; dy++) for (let dx = -R; dx <= R; dx++) {
+    const tx = c.x + dx, ty = c.y + dy;
+    if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+    const t = ty * W + tx;
     if (cityAt[t] >= 0) continue;
-    cityAt[t] = c.id; c.tiles.push(t); added.push(t);
+    if ((dx || dy) && (terrain[t] === T.WATER || terrain[t] === T.PEAK)) continue;
+    const d = dx || dy ? Math.hypot(dx, dy) + (hash3(tx, ty, seed) - 0.5) * 1.6 : -1;
+    if (d < r) { cityAt[t] = c.id; c.tiles.push(t); added.push(t); }
   }
   if (added.length || !c.frac) {
     // Residents are densest in the centre: frac maps tile -> share of the city's people.
@@ -174,18 +180,8 @@ function generateWorld(seed) {
   };
   const place = (x, y, pop) => {
     const id = cities.length;
-    const c = { id, x, y, t: y * W + x, name: nameOf(), pop, tint: CITY_TINTS[id % CITY_TINTS.length], tiles: [], got: 0, cand: [] };
-    // Every tile the city could ever cover, nearest first (with a little jitter for ragged edges).
-    for (let dy = -MAX_CITY_R; dy <= MAX_CITY_R; dy++) for (let dx = -MAX_CITY_R; dx <= MAX_CITY_R; dx++) {
-      const tx = x + dx, ty = y + dy;
-      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
-      const t = ty * W + tx;
-      if ((dx || dy) && (terrain[t] === T.WATER || terrain[t] === T.PEAK)) continue;
-      const d = dx || dy ? Math.hypot(dx, dy) + (hash3(tx, ty, seed) - 0.5) * 1.6 : -1;
-      if (d < MAX_CITY_R) c.cand.push([t, d]);
-    }
-    c.cand.sort((a, b) => a[1] - b[1]);
-    growCity({ cityAt }, c);
+    const c = { id, x, y, t: y * W + x, name: nameOf(), pop, tint: CITY_TINTS[id % CITY_TINTS.length], tiles: [], got: 0 };
+    growCity({ cityAt, terrain, seed }, c);
     cities.push(c);
     return c;
   };

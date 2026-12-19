@@ -391,7 +391,7 @@ class Game {
         const econ = c.econ || 0;
         c.econ = econ * Math.pow(0.97, k);
         c.trade = econ / 33; // roughly fares per second over the last half minute
-        if (econ > 0) c.pop = Math.min(40000, c.pop * (1 + Math.min(0.0015, c.trade / 40000) * k));
+        if (econ > 0) c.pop = c.pop * (1 + Math.min(0.0015, c.trade / 40000) * k);
         const added = growCity(this.world, c);
         if (added.length) { grew.push(...added); this.emit('grow', { city: c, tiles: added }); }
       }
@@ -474,7 +474,7 @@ class Game {
       L.earned += rev; L.carried += tr.load;
       this.paxTotal += tr.load;
       const city = this.world.cities[s.city];
-      city.pop = Math.min(40000, city.pop + tr.load * (L.kind === 'rail' ? 0.45 : 0.15));
+      city.pop = (city.pop + tr.load * (L.kind === 'rail' ? 0.45 : 0.15));
       city.econ = (city.econ || 0) + rev;
       city.got += tr.load;
       this.events.push({ x: s.x, y: s.y, text: '+$' + rev, t: 0, kind: L.kind });

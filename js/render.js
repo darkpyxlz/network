@@ -330,6 +330,7 @@ class Renderer {
     for (const c of g.world.cities) {
       if (c.x < v.x0 - 10 || c.x > v.x1 + 10 || c.y < v.y0 - 10 || c.y > v.y1 + 10) continue;
       const known = c.x >= b.x && c.y >= b.y && c.x < b.x + b.w && c.y < b.y + b.h;
+      if (!known && z < 12) continue;
       const [sx, sy] = this.toScreen(c.x + 0.5, c.y - c.r - 0.3);
       const name = known ? c.name : 'Unsurveyed city';
       const sub = known ? Math.round(c.pop).toLocaleString() : '';
