@@ -1,9 +1,12 @@
-// Track graph: edges between neighbouring tiles (8 directions), junction clusters, path finding.
+// Track graphs (surface rail and underground metro): edges between neighbouring tiles in 8 directions,
+// junction clusters, path finding and pricing.
 'use strict';
 
 const DX = [1, 1, 0, -1, -1, -1, 0, 1], DY = [0, 1, 1, 1, 0, -1, -1, -1];
 const SQ2 = Math.SQRT2;
 const TRACK_BASE = 30;
+const METRO_BASE = 16;
+const URBAN_MULT = 3; // rail through built-up city tiles
 
 // Junction grades. cap: trains inside at once. clear: seconds the junction stays blocked after a
 // train leaves. speed: speed factor while crossing.
@@ -51,8 +54,11 @@ class Heap {
 }
 
 class Network {
-  constructor(world) {
+  // kind: 'rail' or 'metro'. isStation(t) says whether a tile holds a station of this kind.
+  constructor(world, kind, isStation) {
     this.world = world;
+    this.kind = kind;
+    this.isStation = isStation;
     this.mask = new Uint8Array(W * H);  // bit d set: edge from tile toward direction d
     this.jl = new Uint8Array(W * H);    // junction grade per tile
     this.wait = new Float32Array(W * H); // recent seconds trains waited to enter tile
@@ -66,7 +72,7 @@ class Network {
   }
   has(t, d) { return (this.mask[t] >> d) & 1; }
   degree(t) { let m = this.mask[t], n = 0; while (m) { n += m & 1; m >>= 1; } return n; }
-  isJunction(t) { return this.degree(t) >= 3 && this.world.cityAt[t] < 0; }
+  isJunction(t) { return this.degree(t) >= 3 && !this.isStation(t); }
   // A diagonal edge may not cross the opposite diagonal of the same 2x2 square.
   crosses(t, d) {
     if (!(d & 1)) return false;
@@ -81,15 +87,16 @@ class Network {
   }
   tileMult(t, tech) {
     const ty = this.world.terrain[t];
-    if (this.world.cityAt[t] >= 0) return 1;
+    if (this.kind === 'metro') return 1;
     let m = TERRAIN[ty].mult;
+    if (this.world.cityAt[t] >= 0) m = Math.max(m, URBAN_MULT);
     if (ty === T.WATER && tech.bridges) m *= 0.5;
     if (ty >= T.MOUNT && tech.tunnels) m *= 0.55;
     return m;
   }
   edgeCost(a, d, tech) {
-    const b = this.nb(a, d);
-    return Math.round(TRACK_BASE * (this.tileMult(a, tech) + this.tileMult(b, tech)) / 2 * (d & 1 ? SQ2 : 1));
+    const b = this.nb(a, d), base = this.kind === 'metro' ? METRO_BASE : TRACK_BASE;
+    return Math.round(base * (this.tileMult(a, tech) + this.tileMult(b, tech)) / 2 * (d & 1 ? SQ2 : 1));
   }
   add(a, d) {
     if (this.has(a, d)) return;
@@ -154,9 +161,9 @@ class Network {
     return path.reverse();
   }
 
-  // Cheapest new track from a to b inside bounds; existing track is nearly free to reuse.
-  plan(a, b, bounds, tech) {
-    if (a === b || !this.inBounds(a, bounds) || !this.inBounds(b, bounds)) return null;
+  // Cheapest new track from a to b over tiles allow(t) accepts; existing track is nearly free to reuse.
+  plan(a, b, allow, tech) {
+    if (a === b || !allow(a) || !allow(b)) return null;
     const N = W * H;
     const g = new Float32Array(N).fill(Infinity), from = new Int32Array(N).fill(-1), fd = new Int8Array(N).fill(-1);
     const closed = new Uint8Array(N);
@@ -170,13 +177,11 @@ class Network {
       if (u === b) break;
       for (let d = 0; d < 8; d++) {
         const v = this.nb(u, d);
-        if (v < 0 || closed[v] || !this.inBounds(v, bounds)) continue;
+        if (v < 0 || closed[v] || !allow(v)) continue;
         let c;
         if (this.has(u, d)) c = (d & 1 ? SQ2 : 1) * 2;
         else {
           if (this.crosses(u, d)) continue;
-          // Don't route straight through towns the player didn't aim for.
-          if (this.world.cityAt[v] >= 0 && v !== b) continue;
           c = this.edgeCost(u, d, tech);
         }
         if (fd[u] >= 0 && fd[u] !== d) c += turn;
@@ -191,7 +196,7 @@ class Network {
   }
 
   // Price the edges along a tile path that don't exist yet.
-  quote(path, bounds, tech) {
+  quote(path, allow, tech) {
     let cost = 0, ok = true;
     const edges = [];
     for (let i = 1; i < path.length; i++) {
@@ -199,7 +204,7 @@ class Network {
       const d = dirOf(b % W - a % W, ((b / W) | 0) - ((a / W) | 0));
       if (d < 0) { ok = false; continue; }
       if (this.has(a, d)) continue;
-      const bad = this.crosses(a, d) || !this.inBounds(a, bounds) || !this.inBounds(b, bounds);
+      const bad = this.crosses(a, d) || !allow(a) || !allow(b);
       if (bad) ok = false;
       const c = this.edgeCost(a, d, tech);
       edges.push({ a, d, cost: c, bad });

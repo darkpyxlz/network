@@ -1,15 +1,17 @@
-// Game state, economy, lines, trains, territory levels, save and load.
+// Game state, economy, stations, rail and metro lines, trains, territory levels, save and load.
 'use strict';
 
-const LINE_COLORS = ['#e5372c', '#1f64e0', '#f29a00', '#109e57', '#8a3fc4', '#e2559b', '#00a0b0', '#7a5230', '#5b6b00', '#c43c00'];
-const PRICE = { train: 1200, carriage: 500, express: 2000 };
-const FARE = 0.28;           // $ per passenger per tile travelled
-const BASE_SPEED = 2.4;       // tiles per second
-const EXPRESS_SPEED = 3.5;
+const LINE_COLORS = ['#e5372c', '#0969da', '#f29a00', '#1a7f37', '#8250df', '#e2559b', '#00a0b0', '#7a5230', '#5b6b00', '#c43c00'];
+const KIND = {
+  rail:  { train: 1500, carriage: 600, seats: 30, perCar: 20, speed: 2.6, express: 3.8, fare: 0.3, upkeep: 1.2, station: 800, name: 'Rail' },
+  metro: { train: 700,  carriage: 300, seats: 40, perCar: 20, speed: 3.4, express: 4.6, fare: 0.6, upkeep: 0.6, station: 400, name: 'Metro' },
+};
+const EXPRESS_PRICE = 2000;
 const DAY = 10;               // game seconds per day
 const MAX_CARRIAGES = 5;
+const WALK = 1;               // a rail station's walking catchment (Chebyshev radius)
+const METRO_REACH = 2;        // a metro station's catchment
 
-// Unlocks by territory level. Level 1 is the start.
 const UNLOCKS = {
   2: { key: 'signals', text: 'Signalled junctions' },
   3: { key: 'carriages', text: 'Extra carriages' },
@@ -19,43 +21,51 @@ const UNLOCKS = {
   7: { key: 'tunnels', text: 'Tunnelling: mountains and peaks 45% off' },
 };
 function threshold(level) { // passengers needed to reach level+1
-  const t = [0, 400, 1200, 2800, 5500, 9500, 15500, 24000, 36000, 52000, 75000];
+  const t = [0, 400, 1300, 3000, 6000, 10500, 17000, 26000, 38000, 55000, 78000];
   return level < t.length ? t[level] : Math.round(t[t.length - 1] * 1.45 ** (level - t.length + 1));
 }
 
 const GOALS = [
-  { id: 'track', text: 'Lay track between two towns', test: g => g.lines.length > 0 || g.anyConnected },
-  { id: 'line', text: 'Open a line with a train on it', test: g => g.lines.length > 0 },
-  { id: 'pax', text: 'Deliver 100 passengers', test: g => g.paxTotal >= 100 },
-  { id: 'junction', text: 'Branch a line: build a junction', test: g => g.net.clusters.length > 0 },
-  { id: 'signal', text: 'Upgrade a junction to signalled', test: g => g.net.clusters.some(c => c.level >= 1) },
+  { id: 'rs2', text: 'Build rail stations in two cities', test: g => g.stations.filter(s => s.kind === 'rail').length >= 2 },
+  { id: 'rline', text: 'Join them with track and open a rail line', test: g => g.lines.some(l => l.kind === 'rail') },
+  { id: 'mline', text: 'Open a metro line inside a city', test: g => g.lines.some(l => l.kind === 'metro') },
+  { id: 'feed', text: 'Put a metro stop next to a rail station', test: g => g.stations.some(s => s.kind === 'rail' && s.fed > 0) },
+  { id: 'pax', text: 'Deliver 300 passengers', test: g => g.paxTotal >= 300 },
+  { id: 'junction', text: 'Branch the railway: build a junction', test: g => g.rail.clusters.length > 0 },
+  { id: 'signal', text: 'Upgrade a junction to signalled', test: g => g.rail.clusters.some(c => c.level >= 1) || g.metro.clusters.some(c => c.level >= 1) },
   { id: 'lvl3', text: 'Reach territory level 3', test: g => g.level >= 3 },
-  { id: 'lines4', text: 'Run four lines at once', test: g => g.lines.length >= 4 },
+  { id: 'r3', text: 'Run three rail lines', test: g => g.lines.filter(l => l.kind === 'rail').length >= 3 },
   { id: 'lvl6', text: 'Reach territory level 6', test: g => g.level >= 6 },
 ];
+
+const COMPASS = ['East', 'South-east', 'South', 'South-west', 'West', 'North-west', 'North', 'North-east'];
 
 class Game {
   constructor(seed) {
     this.seed = seed;
     this.world = generateWorld(seed);
-    this.net = new Network(this.world);
-    this.money = 6000;
+    this.stationAt = { rail: new Int16Array(W * H).fill(-1), metro: new Int16Array(W * H).fill(-1) };
+    this.rail = new Network(this.world, 'rail', t => this.stationAt.rail[t] >= 0);
+    this.metro = new Network(this.world, 'metro', t => this.stationAt.metro[t] >= 0);
+    this.stations = [];
+    this.money = 10000;
     this.paxTotal = 0;
     this.level = 1;
     this.time = 0;
     this.lines = [];
     this.trains = [];
     this.nextLine = 1;
-    this.edgeUse = new Map(); // edge key -> [line ids]
-    this.ledger = new Float32Array(60 * 2); // per game-second income / expense ring
+    this.nextStation = 1;
+    this.edgeUse = { rail: new Map(), metro: new Map() };
+    this.ledger = new Float32Array(60 * 2);
     this.goalsDone = {};
-    this.anyConnected = false;
-    this.events = []; // floating texts for the renderer
+    this.events = [];
     this.bounds = boundsForLevel(1);
     this.listeners = {};
   }
   on(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
   emit(ev, a) { (this.listeners[ev] || []).forEach(f => f(a)); }
+  net(kind) { return kind === 'metro' ? this.metro : this.rail; }
 
   get tech() {
     const t = {};
@@ -63,9 +73,18 @@ class Game {
     return t;
   }
   get day() { return Math.floor(this.time / DAY) + 1; }
+  inBounds(t) { return this.rail.inBounds(t, this.bounds); }
+  // Where each kind of track may go. Metro stays under one city.
+  allowFor(kind, from) {
+    if (kind === 'rail') return t => this.inBounds(t);
+    const c = this.world.cityAt[from];
+    return t => c >= 0 && this.world.cityAt[t] === c && this.inBounds(t);
+  }
 
-  book(amount) {
+  // Running income and costs go in the per-minute ledger; capital (building, buying, refunds) doesn't.
+  book(amount, capital) {
     this.money += amount;
+    if (capital) return;
     const s = Math.floor(this.time) % 60;
     if (amount > 0) this.ledger[s * 2] += amount; else this.ledger[s * 2 + 1] -= amount;
   }
@@ -75,130 +94,149 @@ class Game {
     return { inc, exp, net: inc - exp };
   }
   upkeepRate() {
-    let r = this.net.edges * 0.004;
-    for (const L of this.lines) r += L.trains.length * (1.1 + 0.25 * L.carriages) * (L.express ? 1.5 : 1);
-    for (const c of this.net.clusters) r += JLEVEL[c.level].upkeep * c.tiles.length;
+    let r = this.rail.edges * 0.004 + this.metro.edges * 0.003 + this.stations.length * 0.05;
+    for (const L of this.lines) r += L.trains.length * KIND[L.kind].upkeep * (1 + 0.2 * (L.carriages - 1)) * (L.express ? 1.5 : 1);
+    for (const n of [this.rail, this.metro]) for (const c of n.clusters) r += JLEVEL[c.level].upkeep * c.tiles.length;
     return r;
   }
 
   // ---------- Track ----------
-  build(quote) {
+  build(kind, quote) {
     if (!quote.ok || !quote.edges.length) return 'nothing';
     if (quote.cost > this.money) return 'money';
-    for (const e of quote.edges) this.net.add(e.a, e.d);
-    this.book(-quote.cost);
-    this.trackChanged();
+    const n = this.net(kind);
+    for (const e of quote.edges) n.add(e.a, e.d);
+    this.book(-quote.cost, true);
+    this.trackChanged(kind);
     return 'ok';
   }
-  // Remove all track touching tile t unless a line runs on it.
-  bulldoze(t) {
-    const n = this.net;
+  // Remove a station (if no line uses it) or else all track of this kind touching tile t.
+  bulldoze(kind, t) {
+    const sid = this.stationAt[kind][t];
+    if (sid >= 0) {
+      const s = this.station(sid);
+      const L = this.lines.find(l => l.stops.includes(sid));
+      if (L) return { ok: false, why: 'line', line: L };
+      this.stations.splice(this.stations.indexOf(s), 1);
+      this.stationAt[kind][t] = -1;
+      const refund = Math.round(KIND[kind].station * 0.5);
+      this.book(refund, true);
+      this.trackChanged(kind);
+      this.linesChanged();
+      return { ok: true, refund, station: s };
+    }
+    const n = this.net(kind), use = this.edgeUse[kind];
     if (!n.mask[t]) return { ok: false, why: 'none' };
     for (let d = 0; d < 8; d++) {
       if (!n.has(t, d)) continue;
-      const b = n.nb(t, d), k = Network.key(t, d, b);
-      if (this.edgeUse.has(k)) {
-        const L = this.lines.find(l => l.id === this.edgeUse.get(k)[0]);
-        return { ok: false, why: 'line', line: L };
-      }
+      const k = Network.key(t, d, n.nb(t, d));
+      if (use.has(k)) return { ok: false, why: 'line', line: this.lines.find(l => l.id === use.get(k)[0]) };
     }
     let refund = 0;
     for (let d = 0; d < 8; d++) if (n.has(t, d)) { refund += n.edgeCost(t, d, this.tech) * 0.4; n.remove(t, d); }
     n.jl[t] = 0;
-    this.book(Math.round(refund));
-    this.trackChanged();
+    this.book(Math.round(refund), true);
+    this.trackChanged(kind);
     return { ok: true, refund: Math.round(refund) };
   }
-  trackChanged() {
-    const old = new Map(this.net.clusters.map(c => [Math.min(...c.tiles), c]));
-    this.net.rebuildClusters();
-    for (const c of this.net.clusters) { // keep stats for junctions that still exist
+  trackChanged(kind) {
+    const n = this.net(kind);
+    const old = new Map(n.clusters.map(c => [Math.min(...c.tiles), c]));
+    n.rebuildClusters();
+    for (const c of n.clusters) {
       const o = old.get(Math.min(...c.tiles));
       if (o) { c.passes = o.passes; c.clearUntil = o.clearUntil; }
     }
-    // Re-seat trains in the new cluster table.
     for (const tr of this.trains) {
-      const c = this.net.cluster[tr.line.path[Math.round(tr.pos)]];
+      if (tr.line.kind !== kind) continue;
+      const c = n.cluster[tr.line.path[Math.round(tr.pos)]];
       tr.held = c;
-      if (c >= 0) this.net.clusters[c].holders.add(tr);
-    }
-    this.checkConnected();
-  }
-  checkConnected() {
-    if (this.anyConnected) return;
-    const n = this.net, seen = new Int32Array(W * H).fill(-1);
-    for (const c of this.world.cities) {
-      if (!n.mask[c.t] || seen[c.t] >= 0) continue;
-      const stack = [c.t]; seen[c.t] = c.id;
-      while (stack.length) {
-        const u = stack.pop();
-        for (let d = 0; d < 8; d++) {
-          if (!n.has(u, d)) continue;
-          const v = n.nb(u, d);
-          if (seen[v] >= 0) continue;
-          seen[v] = c.id;
-          if (this.world.cityAt[v] >= 0) { this.anyConnected = true; return; }
-          stack.push(v);
-        }
-      }
+      if (c >= 0) n.clusters[c].holders.add(tr);
     }
   }
-  upgradeCluster(c) {
+  upgradeCluster(kind, c) {
     const next = c.level + 1;
     if (next >= JLEVEL.length) return 'max';
     const J = JLEVEL[next];
     if (this.level < J.unlock) return 'locked';
     const cost = J.cost * c.tiles.length;
     if (cost > this.money) return 'money';
-    for (const t of c.tiles) this.net.jl[t] = Math.max(this.net.jl[t], next);
-    this.book(-cost);
-    this.trackChanged();
+    const n = this.net(kind);
+    for (const t of c.tiles) n.jl[t] = Math.max(n.jl[t], next);
+    this.book(-cost, true);
+    this.trackChanged(kind);
     return 'ok';
   }
 
+  // ---------- Stations ----------
+  station(id) { return this.stations.find(s => s.id === id); }
+  canStation(kind, t) {
+    const c = this.world.cityAt[t];
+    if (t < 0 || c < 0) return kind === 'rail' ? 'Rail stations go inside a city.' : 'Metro stations go inside a city.';
+    if (!this.inBounds(t)) return 'That land has not been surveyed yet.';
+    if (this.stationAt[kind][t] >= 0) return 'There is already a station here.';
+    if (kind === 'rail' && this.stations.some(s => s.kind === 'rail' && s.city === c)) return 'This city already has its rail station.';
+    if (KIND[kind].station > this.money) return 'Not enough money.';
+    return null;
+  }
+  placeStation(kind, t, opts = {}) {
+    const why = opts.free ? null : this.canStation(kind, t);
+    if (why) return { ok: false, why };
+    const city = this.world.cities[this.world.cityAt[t]];
+    const s = { id: opts.id || this.nextStation++, kind, t, x: t % W, y: (t / W) | 0, city: city.id, waiting: opts.waiting || 0, cover: 0, walk: 0, fed: 0, reach: 0, onLine: false };
+    s.name = kind === 'rail' ? city.name + ' Central' : this.metroName(city, s);
+    this.stations.push(s);
+    this.stationAt[kind][t] = s.id;
+    if (!opts.free) this.book(-KIND[kind].station, true);
+    this.trackChanged(kind);
+    this.linesChanged();
+    return { ok: true, station: s };
+  }
+  metroName(city, s) {
+    const dx = s.x - city.x, dy = s.y - city.y;
+    let base = Math.hypot(dx, dy) < 1.5 ? 'Centre' : COMPASS[(Math.round(Math.atan2(dy, dx) / (Math.PI / 4)) + 8) % 8];
+    const taken = new Set(this.stations.filter(o => o.kind === 'metro' && o.city === city.id).map(o => o.name));
+    let name = city.name + ' ' + base, k = 2;
+    while (taken.has(name)) name = `${city.name} ${base} ${k++}`;
+    return name;
+  }
+
   // ---------- Lines ----------
-  planLine(stops) {
-    const path = [];
+  planLine(kind, stops) {
+    const path = [], n = this.net(kind);
     for (let i = 1; i < stops.length; i++) {
-      const seg = this.net.route(this.world.cities[stops[i - 1]].t, this.world.cities[stops[i]].t);
+      const seg = n.route(this.station(stops[i - 1]).t, this.station(stops[i]).t);
       if (!seg) return null;
       if (path.length) seg.shift();
       path.push(...seg);
     }
     return path;
   }
-  makeLine(stops, path, extra = {}) {
+  makeLine(kind, stops, path, extra = {}) {
     const usedColors = new Set(this.lines.map(l => l.color));
     const color = extra.color || LINE_COLORS.find(c => !usedColors.has(c)) || LINE_COLORS[this.nextLine % LINE_COLORS.length];
     const L = {
-      id: extra.id || this.nextLine++, color, stops: stops.slice(), path,
+      id: extra.id || this.nextLine++, kind, color, stops: stops.slice(), path,
       carriages: extra.carriages ?? 1, express: !!extra.express, trains: [], earned: extra.earned || 0, carried: extra.carried || 0,
-      recent: 0,
     };
     this.indexLine(L);
     return L;
   }
   indexLine(L) {
-    const P = L.path, cityAt = this.world.cityAt;
+    const P = L.path, at = this.stationAt[L.kind];
     L.cum = new Float32Array(P.length);
-    for (let i = 1; i < P.length; i++) {
-      const dx = P[i] % W - P[i - 1] % W, dy = ((P[i] / W) | 0) - ((P[i - 1] / W) | 0);
-      L.cum[i] = L.cum[i - 1] + Math.hypot(dx, dy);
-    }
-    // Stop indices: the first visit to each stop in order along the path.
+    for (let i = 1; i < P.length; i++) L.cum[i] = L.cum[i - 1] + Math.hypot(P[i] % W - P[i - 1] % W, ((P[i] / W) | 0) - ((P[i - 1] / W) | 0));
     L.stopAt = new Set();
     let j = 0;
-    for (let i = 0; i < P.length && j < L.stops.length; i++) {
-      if (cityAt[P[i]] === L.stops[j]) { L.stopAt.add(i); j++; }
-    }
+    for (let i = 0; i < P.length && j < L.stops.length; i++) if (at[P[i]] === L.stops[j]) { L.stopAt.add(i); j++; }
     L.stopAt.add(0); L.stopAt.add(P.length - 1);
   }
-  openLine(stops) {
-    if (stops.length < 2) return { ok: false, why: 'Pick at least two towns.' };
-    const path = this.planLine(stops);
-    if (!path) return { ok: false, why: 'Those towns are not joined by track yet.' };
-    if (PRICE.train > this.money) return { ok: false, why: 'Not enough money for a train.' };
-    const L = this.makeLine(stops, path);
+  openLine(kind, stops) {
+    if (stops.length < 2) return { ok: false, why: 'Pick at least two stations.' };
+    const path = this.planLine(kind, stops);
+    if (!path) return { ok: false, why: 'Those stations are not joined by track yet.' };
+    if (KIND[kind].train > this.money) return { ok: false, why: 'Not enough money for a train.' };
+    const L = this.makeLine(kind, stops, path);
     this.lines.push(L);
     this.addTrain(L);
     this.linesChanged();
@@ -206,8 +244,8 @@ class Game {
   }
   addTrain(L, free) {
     if (!free) {
-      if (PRICE.train > this.money) return false;
-      this.book(-PRICE.train);
+      if (KIND[L.kind].train > this.money) return false;
+      this.book(-KIND[L.kind].train, true);
     }
     const tr = { line: L, pos: 0, dir: 1, state: 'dwell', timer: 0.5 + L.trains.length * 2.2, load: 0, boardCum: 0, held: -1, waited: 0, wantTile: -1 };
     L.trains.push(tr);
@@ -216,120 +254,137 @@ class Game {
   }
   removeTrain(L) {
     if (L.trains.length <= 1) return false;
-    const tr = L.trains.pop();
-    this.dropTrain(tr);
-    this.book(Math.round(PRICE.train * 0.5));
+    this.dropTrain(L.trains.pop());
+    this.book(Math.round(KIND[L.kind].train * 0.5), true);
     return true;
   }
   dropTrain(tr) {
     this.trains.splice(this.trains.indexOf(tr), 1);
-    for (const c of this.net.clusters) {
+    for (const c of this.net(tr.line.kind).clusters) {
       c.holders.delete(tr);
       const q = c.queue.indexOf(tr);
       if (q >= 0) c.queue.splice(q, 1);
     }
   }
   closeLine(L) {
-    let refund = 0;
-    for (const tr of L.trains) { this.dropTrain(tr); refund += PRICE.train * 0.5; }
-    refund += (L.carriages - 1) * PRICE.carriage * 0.5 * L.trains.length;
+    const K = KIND[L.kind];
+    let refund = L.trains.length * (K.train + (L.carriages - 1) * K.carriage) * 0.5;
+    for (const tr of L.trains) this.dropTrain(tr);
     L.trains = [];
     this.lines.splice(this.lines.indexOf(L), 1);
-    this.book(Math.round(refund));
+    this.book(Math.round(refund), true);
     this.linesChanged();
     return Math.round(refund);
   }
   addCarriage(L) {
     if (!this.tech.carriages) return 'locked';
     if (L.carriages >= MAX_CARRIAGES) return 'max';
-    const cost = PRICE.carriage * L.trains.length;
+    const cost = KIND[L.kind].carriage * L.trains.length;
     if (cost > this.money) return 'money';
     L.carriages++;
-    this.book(-cost);
+    this.book(-cost, true);
     return 'ok';
   }
   makeExpress(L) {
     if (!this.tech.express) return 'locked';
     if (L.express) return 'max';
-    if (PRICE.express > this.money) return 'money';
+    if (EXPRESS_PRICE > this.money) return 'money';
     L.express = true;
-    this.book(-PRICE.express);
+    this.book(-EXPRESS_PRICE, true);
     return 'ok';
   }
   reroute(L) {
-    const path = this.planLine(L.stops);
+    const path = this.planLine(L.kind, L.stops);
     if (!path) return false;
     L.path = path;
     this.indexLine(L);
+    const n = this.net(L.kind);
     L.trains.forEach((tr, i) => {
-      if (tr.held >= 0 && this.net.clusters[tr.held]) this.net.clusters[tr.held].holders.delete(tr);
+      if (tr.held >= 0 && n.clusters[tr.held]) n.clusters[tr.held].holders.delete(tr);
       Object.assign(tr, { pos: 0, dir: 1, state: 'dwell', timer: 0.5 + i * 2.2, load: 0, boardCum: 0, held: -1 });
     });
-    for (const c of this.net.clusters) c.queue = c.queue.filter(t => t.line !== L);
+    for (const c of n.clusters) c.queue = c.queue.filter(t => t.line !== L);
     this.linesChanged();
     return true;
   }
-  capacity(L) { return 24 + (L.carriages - 1) * 18; }
+  capacity(L) { const K = KIND[L.kind]; return K.seats + (L.carriages - 1) * K.perCar; }
+
+  // Recompute line edge use, catchments and how metro feeds the railway.
   linesChanged() {
-    this.edgeUse.clear();
-    const n = this.net;
+    for (const kind of ['rail', 'metro']) this.edgeUse[kind].clear();
     for (const L of this.lines) {
+      const use = this.edgeUse[L.kind];
       for (let i = 1; i < L.path.length; i++) {
         const a = L.path[i - 1], b = L.path[i];
-        const d = dirOf(b % W - a % W, ((b / W) | 0) - ((a / W) | 0));
-        const k = Network.key(a, d, b);
-        const arr = this.edgeUse.get(k) || [];
+        const k = Network.key(a, dirOf(b % W - a % W, ((b / W) | 0) - ((a / W) | 0)), b);
+        const arr = use.get(k) || [];
         if (!arr.includes(L.id)) arr.push(L.id);
-        this.edgeUse.set(k, arr);
+        use.set(k, arr);
       }
     }
-    // Which towns are served, and how many towns each can reach via lines (network effect).
+    for (const s of this.stations) { s.onLine = false; s.cover = 0; s.walk = 0; s.fed = 0; s.reach = 0; s.feeds = []; }
+    for (const L of this.lines) for (const id of L.stops) { const s = this.station(id); if (s) s.onLine = true; }
     const cities = this.world.cities;
+    // Metro catchments: residents within reach of a served stop, shared between overlapping stops.
+    const share = new Map();
+    const metroOn = this.stations.filter(s => s.kind === 'metro' && s.onLine);
+    const tilesNear = (s, r) => cities[s.city].tiles.filter(t => Math.max(Math.abs(t % W - s.x), Math.abs(((t / W) | 0) - s.y)) <= r);
+    for (const s of metroOn) for (const t of tilesNear(s, METRO_REACH)) share.set(t, (share.get(t) || 0) + 1);
+    for (const s of metroOn) for (const t of tilesNear(s, METRO_REACH)) s.cover += cities[s.city].frac.get(t) / share.get(t);
+    // Metro systems: stops joined by metro lines.
     const parent = new Map();
     const find = x => { while (parent.get(x) !== x) { parent.set(x, parent.get(parent.get(x))); x = parent.get(x); } return x; };
-    for (const c of cities) { c.served = 0; c.reach = 0; }
-    for (const L of this.lines) for (const s of L.stops) { cities[s].served++; if (!parent.has(s)) parent.set(s, s); }
-    for (const L of this.lines) for (let i = 1; i < L.stops.length; i++) parent.set(find(L.stops[i]), find(L.stops[0]));
+    const union = (a, b) => { parent.has(a) || parent.set(a, a); parent.has(b) || parent.set(b, b); parent.set(find(a), find(b)); };
+    for (const L of this.lines) for (let i = 0; i < L.stops.length; i++) union(L.stops[0], L.stops[i]);
+    const sysCover = new Map();
+    for (const s of metroOn) sysCover.set(find(s.id), (sysCover.get(find(s.id)) || 0) + s.cover);
+    // Rail stations: people who walk in, plus people the metro brings to an interchange next door.
+    for (const r of this.stations.filter(s => s.kind === 'rail')) {
+      for (const t of tilesNear(r, WALK)) r.walk += cities[r.city].frac.get(t);
+      const systems = new Set();
+      for (const m of metroOn) if (m.city === r.city && Math.max(Math.abs(m.x - r.x), Math.abs(m.y - r.y)) <= 1) { systems.add(find(m.id)); r.feeds.push(m.id); }
+      for (const sys of systems) r.fed += sysCover.get(sys) || 0;
+      r.cover = Math.min(1, r.walk + r.fed);
+    }
+    // Reach: rail stations joined by rail lines.
     const size = new Map();
-    for (const s of parent.keys()) size.set(find(s), (size.get(find(s)) || 0) + 1);
-    for (const s of parent.keys()) cities[s].reach = size.get(find(s));
+    for (const s of this.stations) if (s.kind === 'rail' && s.onLine) size.set(find(s.id), (size.get(find(s.id)) || 0) + 1);
+    for (const s of this.stations) if (s.kind === 'rail' && s.onLine) s.reach = size.get(find(s.id));
     this.emit('lines');
+  }
+  rates(s) {
+    const pop = this.world.cities[s.city].pop;
+    if (!s.onLine) return { rate: 0, cap: 0 };
+    if (s.kind === 'metro') return { rate: pop * s.cover / 1500, cap: 30 + pop * s.cover / 6 };
+    return { rate: pop * s.cover / 900 * (1 + 0.2 * Math.max(0, s.reach - 2)), cap: 40 + pop * s.cover / 5 };
   }
 
   // ---------- Simulation ----------
   tick(dt) {
     this.time += dt;
     const sec = Math.floor(this.time);
-    if (sec !== this._sec) { // clear the ledger slot we're entering
-      this._sec = sec;
-      const s = sec % 60;
-      this.ledger[s * 2] = 0; this.ledger[s * 2 + 1] = 0;
-    }
+    if (sec !== this._sec) { this._sec = sec; const s = sec % 60; this.ledger[s * 2] = 0; this.ledger[s * 2 + 1] = 0; }
     this.book(-this.upkeepRate() * dt);
-    // Towns on lines generate passengers.
-    for (const c of this.world.cities) {
-      if (!c.served) { c.waiting = Math.max(0, c.waiting - dt); continue; }
-      const rate = c.pop / 900 * (1 + 0.15 * Math.max(0, c.reach - 2));
-      c.waiting = Math.min(40 + c.pop / 7, c.waiting + rate * dt);
+    for (const s of this.stations) {
+      if (!s.onLine) { s.waiting = Math.max(0, s.waiting - dt); continue; }
+      const { rate, cap } = this.rates(s);
+      s.waiting = Math.min(cap, s.waiting + rate * dt);
     }
     const decay = Math.pow(0.96, dt);
-    const wait = this.net.wait;
-    for (const c of this.net.clusters) for (const t of c.tiles) wait[t] *= decay;
+    for (const n of [this.rail, this.metro]) for (const c of n.clusters) for (const t of c.tiles) n.wait[t] *= decay;
     for (const tr of this.trains) this.stepTrain(tr, dt);
-    // Level up when passenger target reached.
     while (this.paxTotal >= threshold(this.level)) this.levelUp();
   }
   levelUp() {
     this.level++;
-    const grant = 1000 + 500 * this.level;
-    this.book(grant);
+    const grant = 1500 + 500 * this.level;
+    this.book(grant, true);
     const prev = this.bounds;
     this.bounds = boundsForLevel(this.level);
     this.emit('level', { level: this.level, unlock: UNLOCKS[this.level], grant, prev });
   }
-
   tryEnter(tr, t) {
-    const net = this.net, c = net.cluster[t];
+    const net = this.net(tr.line.kind), c = net.cluster[t];
     if (c === tr.held) return true;
     if (c >= 0) {
       const cl = net.clusters[c], J = JLEVEL[cl.level];
@@ -347,7 +402,7 @@ class Game {
     return true;
   }
   stepTrain(tr, dt) {
-    const L = tr.line, P = L.path, n = P.length;
+    const L = tr.line, P = L.path, n = P.length, net = this.net(L.kind);
     if (n < 2) return;
     if (tr.state === 'dwell') {
       tr.timer -= dt;
@@ -355,19 +410,19 @@ class Game {
       dt = -tr.timer; tr.state = 'move';
     }
     if (tr.state === 'wait') {
-      if (!this.tryEnter(tr, tr.wantTile)) { this.net.wait[tr.wantTile] += dt; tr.waited += dt; return; }
+      if (!this.tryEnter(tr, tr.wantTile)) { net.wait[tr.wantTile] += dt; tr.waited += dt; return; }
       tr.state = 'move';
     }
     let budget = dt, guard = 0;
-    const base = L.express ? EXPRESS_SPEED : BASE_SPEED;
+    const K = KIND[L.kind], base = L.express ? K.express : K.speed;
     while (budget > 1e-6 && guard++ < 64) {
       const pos = tr.pos, dir = tr.dir;
       const nb = dir > 0 ? (Math.floor(pos * 2 + 1e-6) + 1) / 2 : (Math.ceil(pos * 2 - 1e-6) - 1) / 2;
       const seg = dir > 0 ? Math.floor(pos + 1e-6) : Math.ceil(pos - 1e-6) - 1;
       if (seg < 0 || seg >= n - 1) { tr.dir = -dir; continue; }
       const segLen = L.cum[seg + 1] - L.cum[seg];
-      const cl = this.net.cluster[P[Math.round(pos)]];
-      const speed = base * (cl >= 0 ? JLEVEL[this.net.clusters[cl].level].speed : 1);
+      const cl = net.cluster[P[Math.round(pos)]];
+      const speed = base * (cl >= 0 ? JLEVEL[net.clusters[cl].level].speed : 1);
       const maxMove = speed * budget / segLen;
       const dist = Math.abs(nb - pos);
       if (maxMove < dist) { tr.pos += dir * maxMove; break; }
@@ -379,7 +434,7 @@ class Game {
         const t = P[nb + dir * 0.5];
         if (!this.tryEnter(tr, t)) {
           tr.pos = nb - dir * 0.002; tr.state = 'wait'; tr.wantTile = t;
-          this.net.wait[t] += budget; tr.waited += budget;
+          net.wait[t] += budget; tr.waited += budget;
           break;
         }
         tr.pos = nb + dir * 0.002;
@@ -387,27 +442,28 @@ class Game {
     }
   }
   arrive(tr, k) {
-    const L = tr.line, city = this.world.cities[this.world.cityAt[L.path[k]]];
-    if (tr.load > 0 && city) {
+    const L = tr.line, s = this.station(this.stationAt[L.kind][L.path[k]]);
+    if (tr.load > 0 && s) {
       const d = Math.abs(L.cum[k] - tr.boardCum);
-      const rev = Math.round(tr.load * d * FARE);
+      const rev = Math.round(tr.load * d * KIND[L.kind].fare);
       this.book(rev);
       L.earned += rev; L.carried += tr.load;
       this.paxTotal += tr.load;
-      city.pop = Math.min(30000, city.pop + tr.load * 0.35);
+      const city = this.world.cities[s.city];
+      city.pop = Math.min(40000, city.pop + tr.load * (L.kind === 'rail' ? 0.3 : 0.05));
       city.got += tr.load;
-      this.events.push({ x: city.x, y: city.y, text: '+$' + rev, t: 0, color: L.color });
+      this.events.push({ x: s.x, y: s.y, text: '+$' + rev, t: 0, kind: L.kind });
     }
     tr.load = 0;
     if (k >= L.path.length - 1) tr.dir = -1; else if (k <= 0) tr.dir = 1;
-    if (city) {
-      const take = Math.min(this.capacity(L), Math.floor(city.waiting));
-      city.waiting -= take;
+    if (s) {
+      const take = Math.min(this.capacity(L), Math.floor(s.waiting));
+      s.waiting -= take;
       tr.load = take;
     }
     tr.boardCum = L.cum[k];
     tr.state = 'dwell';
-    tr.timer = 1 + tr.load * 0.015;
+    tr.timer = 0.8 + tr.load * 0.015;
   }
 
   goals() {
@@ -417,37 +473,36 @@ class Game {
 
   // ---------- Save / load ----------
   serialize() {
-    const n = this.net, edges = [], jl = [];
-    for (let t = 0; t < W * H; t++) {
-      if (n.mask[t]) edges.push(t, n.mask[t]);
-      if (n.jl[t]) jl.push(t, n.jl[t]);
-    }
+    const pack = n => { const e = [], j = []; for (let t = 0; t < W * H; t++) { if (n.mask[t]) e.push(t, n.mask[t]); if (n.jl[t]) j.push(t, n.jl[t]); } return { e, j }; };
     return {
-      v: 1, seed: this.seed, money: Math.round(this.money), pax: this.paxTotal, level: this.level, time: Math.round(this.time),
-      nextLine: this.nextLine, goals: this.goalsDone, edges, jl,
-      cities: this.world.cities.map(c => [Math.round(c.pop), Math.round(c.waiting), c.got]),
-      lines: this.lines.map(L => ({ id: L.id, color: L.color, stops: L.stops, path: L.path, carriages: L.carriages, express: L.express, trains: L.trains.length, earned: Math.round(L.earned), carried: L.carried })),
+      v: 2, seed: this.seed, money: Math.round(this.money), pax: this.paxTotal, level: this.level, time: Math.round(this.time),
+      nextLine: this.nextLine, nextStation: this.nextStation, goals: this.goalsDone, rail: pack(this.rail), metro: pack(this.metro),
+      cities: this.world.cities.map(c => [Math.round(c.pop), c.got]),
+      stations: this.stations.map(s => [s.id, s.kind, s.t, Math.round(s.waiting)]),
+      lines: this.lines.map(L => ({ id: L.id, kind: L.kind, color: L.color, stops: L.stops, path: L.path, carriages: L.carriages, express: L.express, trains: L.trains.length, earned: Math.round(L.earned), carried: L.carried })),
     };
   }
   static load(s) {
     const g = new Game(s.seed);
-    g.money = s.money; g.paxTotal = s.pax; g.level = s.level; g.time = s.time; g.nextLine = s.nextLine; g.goalsDone = s.goals || {};
+    Object.assign(g, { money: s.money, paxTotal: s.pax, level: s.level, time: s.time, nextLine: s.nextLine, nextStation: s.nextStation, goalsDone: s.goals || {} });
     g.bounds = boundsForLevel(g.level);
-    const n = g.net;
-    for (let i = 0; i < s.edges.length; i += 2) n.mask[s.edges[i]] = s.edges[i + 1];
-    let e = 0;
-    for (let t = 0; t < W * H; t++) e += n.degree(t);
-    n.edges = e / 2;
-    for (let i = 0; i < s.jl.length; i += 2) n.jl[s.jl[i]] = s.jl[i + 1];
-    s.cities.forEach((c, i) => { const ct = g.world.cities[i]; if (ct) { ct.pop = c[0]; ct.waiting = c[1]; ct.got = c[2] || 0; } });
+    for (const kind of ['rail', 'metro']) {
+      const n = g.net(kind), d = s[kind];
+      for (let i = 0; i < d.e.length; i += 2) n.mask[d.e[i]] = d.e[i + 1];
+      let e = 0;
+      for (let t = 0; t < W * H; t++) if (n.mask[t]) e += n.degree(t);
+      n.edges = e / 2;
+      for (let i = 0; i < d.j.length; i += 2) n.jl[d.j[i]] = d.j[i + 1];
+    }
+    s.cities.forEach((c, i) => { const ct = g.world.cities[i]; if (ct) { ct.pop = c[0]; ct.got = c[1] || 0; } });
+    for (const [id, kind, t, waiting] of s.stations) g.placeStation(kind, t, { free: true, id, waiting });
     for (const l of s.lines) {
-      const L = g.makeLine(l.stops, l.path, l);
+      const L = g.makeLine(l.kind, l.stops, l.path, l);
       g.lines.push(L);
       for (let i = 0; i < l.trains; i++) g.addTrain(L, true);
     }
-    g.net.rebuildClusters();
+    g.rail.rebuildClusters(); g.metro.rebuildClusters();
     g.linesChanged();
-    g.checkConnected();
     return g;
   }
 }

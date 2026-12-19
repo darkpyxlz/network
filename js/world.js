@@ -1,18 +1,26 @@
-// World generation: seeded noise, terrain, rivers and cities.
+// World generation: seeded noise, terrain, rivers and city regions.
 'use strict';
 
-const W = 192, H = 128;
+const W = 240, H = 160;
 
-// Terrain types, ordered roughly by difficulty. `mult` scales track cost.
+// Terrain types, ordered by difficulty. `mult` scales rail cost. Shades sit on a pale grey ground.
 const T = { WATER: 0, PLAINS: 1, MEADOW: 2, HILLS: 3, UPLANDS: 4, MOUNT: 5, PEAK: 6 };
 const TERRAIN = [
-  { name: 'Water',     mult: 10,  rgb: [226, 233, 238] },
-  { name: 'Plains',    mult: 1,   rgb: [255, 255, 255] },
-  { name: 'Meadow',    mult: 1.5, rgb: [243, 243, 243] },
-  { name: 'Hills',     mult: 3,   rgb: [226, 226, 226] },
-  { name: 'Uplands',   mult: 5,   rgb: [204, 204, 204] },
-  { name: 'Mountains', mult: 9,   rgb: [168, 168, 168] },
-  { name: 'Peaks',     mult: 16,  rgb: [124, 124, 124] },
+  { name: 'Water',     mult: 10,  rgb: [214, 230, 246], speck: [160, 194, 232], hi: [244, 248, 253] },
+  { name: 'Plains',    mult: 1,   rgb: [238, 241, 245] },
+  { name: 'Meadow',    mult: 1.5, rgb: [229, 233, 238], speck: [210, 216, 223] },
+  { name: 'Hills',     mult: 3,   rgb: [216, 221, 228], speck: [190, 197, 206] },
+  { name: 'Uplands',   mult: 5,   rgb: [199, 205, 214], speck: [170, 178, 189] },
+  { name: 'Mountains', mult: 9,   rgb: [178, 185, 196], speck: [138, 147, 160], hi: [204, 209, 217] },
+  { name: 'Peaks',     mult: 16,  rgb: [150, 158, 170], speck: [108, 116, 129], hi: [196, 202, 211] },
+];
+
+// Pastel tint and a stronger speck colour per city, like ore deposits.
+const CITY_TINTS = [
+  [[246, 220, 208], [196, 86, 40]], [[243, 212, 222], [184, 40, 78]], [[228, 218, 244], [112, 72, 186]],
+  [[214, 236, 220], [44, 138, 78]], [[244, 233, 200], [170, 124, 18]], [[232, 236, 204], [104, 120, 24]],
+  [[242, 224, 202], [150, 92, 30]], [[222, 224, 234], [70, 76, 100]], [[212, 238, 238], [22, 122, 122]],
+  [[245, 217, 238], [164, 58, 140]],
 ];
 
 function mulberry(seed) {
@@ -23,6 +31,12 @@ function mulberry(seed) {
     t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   };
+}
+function hash3(a, b, c) {
+  let h = Math.imul(a | 0, 374761393) ^ Math.imul(b | 0, 668265263) ^ Math.imul(c | 0, 1274126177);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  h ^= h >>> 16;
+  return (h >>> 0) / 4294967296;
 }
 
 function makeNoise(seed) {
@@ -54,55 +68,53 @@ const NAME_A = ['Ash', 'Bel', 'Cor', 'Dun', 'El', 'Fen', 'Gar', 'Hal', 'Ivel', '
 const NAME_B = ['ford', 'ton', 'bury', 'wick', 'field', 'ham', 'mouth', 'stead', 'vale', 'gate', 'by', 'holm', 'port',
   'well', 'moor', 'ridge', 'haven', 'dale', 'cross', 'stow', 'combe', 'ley', 'hurst', 'minster', 'thwaite', 'den'];
 
+// The unlocked rectangle for a territory level. Grows every level until it covers the world.
+function boundsForLevel(level) {
+  const w = Math.min(W, 64 + 30 * (level - 1)), h = Math.min(H, 42 + 20 * (level - 1));
+  return { x: Math.floor((W - w) / 2), y: Math.floor((H - h) / 2), w, h };
+}
+
 function generateWorld(seed) {
   const nz = makeNoise(seed), nz2 = makeNoise(seed + 7), nz3 = makeNoise(seed + 31);
   const rnd = mulberry(seed + 13);
-  const elev = new Float32Array(W * H);
+  const N = W * H;
+  const elev = new Float32Array(N);
   for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) {
-    const e = nz.fbm(x / 30, y / 30, 5);
-    let ridge = 1 - Math.abs(nz2.fbm(x / 26, y / 26, 4) * 2 - 1);
-    ridge = ridge ** 3 * nz3.n2(x / 45 + 50, y / 45 + 50);
+    const e = nz.fbm(x / 34, y / 34, 5);
+    let ridge = 1 - Math.abs(nz2.fbm(x / 28, y / 28, 4) * 2 - 1);
+    ridge = ridge ** 3 * nz3.n2(x / 50 + 50, y / 50 + 50);
     elev[y * W + x] = e * 0.72 + ridge * 0.45;
   }
   // Thresholds by percentile so every seed has the same mix of terrain.
-  const N = W * H;
   const sorted = Float32Array.from(elev).sort();
   const cuts = [0.06, 0.44, 0.63, 0.77, 0.87, 0.945].map(q => sorted[(q * N) | 0]);
-  // Re-rank the middle of the world so the first territory is mostly open ground with a few
-  // hills and some water, whatever the seed. It fades into the untouched land further out.
+  // Re-rank the middle so the first territory is mostly open ground, fading into wilder land.
   const inner = boundsForLevel(1), outer = boundsForLevel(3);
   const core = [];
   for (let y = outer.y; y < outer.y + outer.h; y++) for (let x = outer.x; x < outer.x + outer.w; x++) core.push(y * W + x);
   core.sort((p, q) => elev[p] - elev[q]);
   const lr = [0, 0.05, 0.6, 0.82, 0.93, 0.98, 1], gp = [0, 0.06, 0.44, 0.63, 0.77, 0.87, 0.945];
   const remap = r => { let k = 1; while (k < lr.length - 1 && r > lr[k]) k++; return gp[k - 1] + (gp[k] - gp[k - 1]) * (r - lr[k - 1]) / (lr[k] - lr[k - 1]); };
-  const cx = W / 2, cy = H / 2;
   core.forEach((i, rank) => {
     const x = i % W + 0.5, y = ((i / W) | 0) + 0.5;
-    const fx = Math.max(0, Math.abs(x - cx) - inner.w / 2) / ((outer.w - inner.w) / 2);
-    const fy = Math.max(0, Math.abs(y - cy) - inner.h / 2) / ((outer.h - inner.h) / 2);
+    const fx = Math.max(0, Math.abs(x - W / 2) - inner.w / 2) / ((outer.w - inner.w) / 2);
+    const fy = Math.max(0, Math.abs(y - H / 2) - inner.h / 2) / ((outer.h - inner.h) / 2);
     const f = Math.min(1, Math.max(fx, fy)), w = 1 - f * f * (3 - 2 * f);
-    const target = sorted[Math.min(N - 1, (remap(rank / core.length) * N) | 0)];
-    elev[i] = target * w + elev[i] * (1 - w);
+    elev[i] = sorted[Math.min(N - 1, (remap(rank / core.length) * N) | 0)] * w + elev[i] * (1 - w);
   });
-  const terrain = new Uint8Array(W * H);
-  for (let i = 0; i < W * H; i++) {
-    let t = 0;
-    while (t < cuts.length && elev[i] >= cuts[t]) t++;
-    terrain[i] = t;
-  }
+  const terrain = new Uint8Array(N);
+  for (let i = 0; i < N; i++) { let t = 0; while (t < cuts.length && elev[i] >= cuts[t]) t++; terrain[i] = t; }
 
   // Rivers: walk downhill from high ground until reaching water or the edge.
-  for (let r = 0; r < 9; r++) {
-    let start = -1;
+  for (let r = 0; r < 11; r++) {
+    let cur = -1;
     for (let k = 0; k < 400; k++) {
-      const i = (rnd() * W * H) | 0;
-      if (terrain[i] === T.UPLANDS || terrain[i] === T.HILLS && rnd() < 0.2) { start = i; break; }
+      const i = (rnd() * N) | 0;
+      if (terrain[i] === T.UPLANDS || (terrain[i] === T.HILLS && rnd() < 0.2)) { cur = i; break; }
     }
-    if (start < 0) continue;
+    if (cur < 0) continue;
     const seen = new Set();
-    let cur = start;
-    for (let step = 0; step < 500; step++) {
+    for (let step = 0; step < 600; step++) {
       seen.add(cur);
       const x = cur % W, y = (cur / W) | 0;
       if (terrain[cur] === T.WATER && step > 0) break;
@@ -120,56 +132,62 @@ function generateWorld(seed) {
     }
   }
 
-  // Cities by dart throwing with a minimum spacing.
+  // Cities: far apart, each an irregular region of tiles.
   const cities = [];
-  const cityAt = new Int16Array(W * H).fill(-1);
+  const cityAt = new Int16Array(N).fill(-1);
   const used = new Set();
   const nameOf = () => {
-    for (let k = 0; k < 50; k++) {
+    for (let k = 0; k < 60; k++) {
       const n = NAME_A[(rnd() * NAME_A.length) | 0] + NAME_B[(rnd() * NAME_B.length) | 0];
       if (!used.has(n)) { used.add(n); return n; }
     }
-    return 'Halt ' + cities.length;
+    return 'Town ' + cities.length;
   };
   const okSpot = (x, y, minD) => {
-    if (x < 2 || y < 2 || x >= W - 2 || y >= H - 2) return false;
+    if (x < 7 || y < 7 || x >= W - 7 || y >= H - 7) return false;
     const t = terrain[y * W + x];
     if (t === T.WATER || t >= T.MOUNT) return false;
     for (const c of cities) if ((c.x - x) ** 2 + (c.y - y) ** 2 < minD * minD) return false;
     return true;
   };
   const place = (x, y, pop) => {
-    const c = { id: cities.length, x, y, t: y * W + x, name: nameOf(), pop, waiting: 0, served: 0, reach: 0, got: 0 };
+    const id = cities.length;
+    const c = { id, x, y, t: y * W + x, name: nameOf(), pop, tint: CITY_TINTS[id % CITY_TINTS.length], tiles: [], got: 0 };
+    const r = c.r = 2.8 + Math.sqrt(pop) / 22;
+    for (let dy = -8; dy <= 8; dy++) for (let dx = -8; dx <= 8; dx++) {
+      const tx = x + dx, ty = y + dy;
+      if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
+      const t = ty * W + tx;
+      if (cityAt[t] >= 0 || (dx || dy) && (terrain[t] === T.WATER || terrain[t] === T.PEAK)) continue;
+      const d = Math.hypot(dx, dy) + (hash3(tx, ty, seed) - 0.5) * 1.6;
+      if (d < r) { cityAt[t] = id; c.tiles.push(t); }
+    }
+    // Residents are densest in the centre: frac maps tile -> share of the city's people.
+    let sum = 0;
+    const ws = c.tiles.map(t => { const w = Math.max(0.12, 1 - Math.hypot(t % W - x, ((t / W) | 0) - y) / (r + 1)); sum += w; return w; });
+    c.frac = new Map(c.tiles.map((t, i) => [t, ws[i] / sum]));
     cities.push(c);
-    cityAt[c.t] = c.id;
     return c;
   };
-  for (let k = 0; k < 6000 && cities.length < 175; k++) {
+  // A big city near the middle, then a few more inside the first territory.
+  const b = boundsForLevel(1);
+  for (let k = 0; k < 600 && !cities.length; k++) {
+    const x = (W / 2 + (rnd() - 0.5) * 16) | 0, y = (H / 2 + (rnd() - 0.5) * 10) | 0;
+    if (okSpot(x, y, 0)) place(x, y, 4200);
+  }
+  for (let k = 0; k < 5000 && cities.length < 4; k++) {
+    const x = b.x + 6 + ((rnd() * (b.w - 12)) | 0), y = b.y + 6 + ((rnd() * (b.h - 12)) | 0);
+    if (okSpot(x, y, 20)) place(x, y, 1000 + Math.round(rnd() * 2400));
+  }
+  for (let k = 0; k < 9000 && cities.length < 90; k++) {
     const x = (rnd() * W) | 0, y = (rnd() * H) | 0;
     const t = terrain[y * W + x];
-    if (t === T.HILLS && rnd() > 0.35) continue;
-    if (t === T.UPLANDS && rnd() > 0.12) continue;
-    if (!okSpot(x, y, 7)) continue;
-    let pop = 250 + Math.round(rnd() ** 2.4 * 3200);
-    if (rnd() < 0.08) pop *= 3;
+    if (t === T.HILLS && rnd() > 0.4) continue;
+    if (t === T.UPLANDS && rnd() > 0.15) continue;
+    if (!okSpot(x, y, 24)) continue;
+    let pop = 400 + Math.round(rnd() ** 2.2 * 4200);
+    if (rnd() < 0.1) pop = Math.round(pop * 2.5);
     place(x, y, pop);
   }
-  // Make sure the starting territory has enough towns to play with.
-  const b = boundsForLevel(1);
-  const inStart = () => cities.filter(c => c.x >= b.x + 1 && c.y >= b.y + 1 && c.x < b.x + b.w - 1 && c.y < b.y + b.h - 1);
-  for (let k = 0; k < 3000 && inStart().length < 6; k++) {
-    const x = b.x + 2 + ((rnd() * (b.w - 4)) | 0), y = b.y + 2 + ((rnd() * (b.h - 4)) | 0);
-    if (okSpot(x, y, 5)) place(x, y, 400 + Math.round(rnd() * 1200));
-  }
-  // A proper town near the middle to anchor the first line.
-  let hub = null, hd = Infinity;
-  for (const c of inStart()) { const d = (c.x - W / 2) ** 2 + (c.y - H / 2) ** 2; if (d < hd) { hd = d; hub = c; } }
-  if (hub) hub.pop = Math.max(hub.pop, 2600);
   return { seed, terrain, cities, cityAt };
-}
-
-// The unlocked rectangle for a territory level. Grows every level until it covers the world.
-function boundsForLevel(level) {
-  const w = Math.min(W, 34 + 18 * (level - 1)), h = Math.min(H, 22 + 12 * (level - 1));
-  return { x: Math.floor((W - w) / 2), y: Math.floor((H - h) / 2), w, h };
 }
