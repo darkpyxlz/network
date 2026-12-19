@@ -4,20 +4,16 @@
 
 const TEX = 12; // texture pixels per tile
 
-function buildTerrainImage(world) {
-  const cv = document.createElement('canvas');
-  cv.width = W * TEX; cv.height = H * TEX;
-  const ctx = cv.getContext('2d');
-  const img = ctx.createImageData(cv.width, cv.height);
-  const d = img.data, CW = cv.width;
+// Paint one tile into pixel data d (row width CW) with its top-left at (ox0, oy0).
+function paintTile(world, d, CW, tx, ty, ox0, oy0) {
   const put = (px, py, c) => { const i = (py * CW + px) * 4; d[i] = c[0]; d[i + 1] = c[1]; d[i + 2] = c[2]; d[i + 3] = 255; };
   const shade = (c, k) => [c[0] * k, c[1] * k, c[2] * k];
-  for (let ty = 0; ty < H; ty++) for (let tx = 0; tx < W; tx++) {
+  {
     const t = ty * W + tx, ter = TERRAIN[world.terrain[t]], cid = world.cityAt[t];
     const city = cid >= 0 ? world.cities[cid] : null;
     const base = city ? city.tint[0] : ter.rgb;
     const edge = shade(base, city ? 0.9 : 0.93);
-    const ox = tx * TEX, oy = ty * TEX;
+    const ox = ox0, oy = oy0;
     for (let py = 0; py < TEX; py++) for (let px = 0; px < TEX; px++) {
       const border = px === 0 || py === 0;
       put(ox + px, oy + py, border ? edge : base);
@@ -51,9 +47,19 @@ function buildTerrainImage(world) {
       }
     }
   }
+}
+
+function buildTerrainImage(world) {
+  const cv = document.createElement('canvas');
+  cv.width = W * TEX; cv.height = H * TEX;
+  const ctx = cv.getContext('2d');
+  const img = ctx.createImageData(cv.width, cv.height);
+  for (let ty = 0; ty < H; ty++) for (let tx = 0; tx < W; tx++) paintTile(world, img.data, cv.width, tx, ty, tx * TEX, ty * TEX);
   ctx.putImageData(img, 0, 0);
   return cv;
 }
+
+const miniColor = (world, t) => { const cid = world.cityAt[t]; return cid >= 0 ? world.cities[cid].tint[1].map(v => v * 0.5 + 120) : TERRAIN[world.terrain[t]].rgb; };
 
 // One pixel per tile, for the minimap.
 function buildMiniImage(world) {
@@ -61,8 +67,7 @@ function buildMiniImage(world) {
   cv.width = W; cv.height = H;
   const ctx = cv.getContext('2d'), img = ctx.createImageData(W, H);
   for (let t = 0; t < W * H; t++) {
-    const cid = world.cityAt[t];
-    const c = cid >= 0 ? world.cities[cid].tint[1].map(v => v * 0.5 + 120) : TERRAIN[world.terrain[t]].rgb;
+    const c = miniColor(world, t);
     img.data.set([c[0], c[1], c[2], 255], t * 4);
   }
   ctx.putImageData(img, 0, 0);
@@ -83,6 +88,18 @@ class Renderer {
     this.terrainImg = buildTerrainImage(game.world);
     this.miniImg = buildMiniImage(game.world);
     this.shownBounds = { ...game.bounds };
+  }
+  // Repaint tiles a growing city has just claimed.
+  repaint(tiles) {
+    const w = this.game.world, ctx = this.terrainImg.getContext('2d'), mctx = this.miniImg.getContext('2d');
+    const img = ctx.createImageData(TEX, TEX), px = mctx.createImageData(1, 1);
+    for (const t of tiles) {
+      const tx = t % W, ty = (t / W) | 0;
+      paintTile(w, img.data, TEX, tx, ty, 0, 0);
+      ctx.putImageData(img, tx * TEX, ty * TEX);
+      const c = miniColor(w, t); px.data.set([c[0], c[1], c[2], 255]);
+      mctx.putImageData(px, tx, ty);
+    }
   }
   resize() {
     const r = this.cv.getBoundingClientRect();

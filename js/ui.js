@@ -1,7 +1,7 @@
 // Input, cards, panels, hotbar and the main loop.
 'use strict';
 {
-  const SAVE_KEY = 'railgrid.save.v2';
+  const SAVE_KEY = 'railgrid.save.v3';
   const $ = id => document.getElementById(id);
   const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
   const money = v => (v < 0 ? '−$' : '$') + Math.abs(Math.round(v)).toLocaleString();
@@ -63,6 +63,7 @@
     G.on('level', e => banner(`<h2>Territory ${e.level}</h2><p>The survey is done and the map has grown. +${money(e.grant)}</p>` +
       (e.unlock ? `<p class="unlock">Unlocked: ${esc(e.unlock.text)}</p>` : '')));
     G.on('goal', g => toast('Goal complete: ' + g.text, 'good'));
+    G.on('grow', e => R.repaint(e.tiles));
     const b = G.bounds;
     R.resize();
     R.cam.x = b.x + b.w / 2; R.cam.y = b.y + b.h / 2;
@@ -74,20 +75,20 @@
   function newGame(seed) { attach(new Game(seed ?? ((Math.random() * 2 ** 31) | 0))); save(); }
   function save() { if (G) try { localStorage.setItem(SAVE_KEY, JSON.stringify(G.serialize())); } catch (e) { /* storage unavailable */ } }
   function loadFrom(data) {
-    try { if (data && data.v === 2) { attach(Game.load(data)); return true; } } catch (e) { console.warn('load failed', e); }
+    try { if (data && data.v === 3) { attach(Game.load(data)); return true; } } catch (e) { console.warn('load failed', e); }
     return false;
   }
 
   // ---------- Layers and tools ----------
   function setLayer(l) {
-    if (ui.layer !== l) { ui.pending = null; ui.linePreview = null; ui.preview = null; }
+    if (ui.layer !== l) { ui.pending = null; ui.linePreview = null; ui.preview = null; ui.editing = null; }
     ui.layer = l;
     document.querySelectorAll('#layers .btn').forEach(b => b.classList.toggle('on', b.dataset.layer === l));
     renderTabs(); renderHotbar(); renderToolInfo();
   }
   function setTool(t) {
     ui.tool = t; ui.preview = null;
-    if (t !== 'line') { ui.pending = null; ui.linePreview = null; }
+    if (t !== 'line') { ui.pending = null; ui.linePreview = null; ui.editing = null; }
     canvas.className = t === 'inspect' ? 'pan' : t === 'bulldoze' ? 'doze' : 'cross';
     renderHotbar(); renderToolInfo();
   }
@@ -114,7 +115,8 @@
       const p = ui.pending || [];
       o.innerHTML = p.length
         ? p.map((id, i) => `<span class="chip"><i style="background:${ui.pendingColor}">${i + 1}</i>${esc(G.station(id).name)}</span>`).join('') +
-          `<button class="btn primary small" data-act="open-line" ${p.length < 2 ? 'disabled' : ''}>Open line<small>${money(KIND[ui.layer].train)}</small></button>` +
+          (ui.editing ? `<button class="btn primary small" data-act="open-line" ${p.length < 2 ? 'disabled' : ''}>Save line</button>`
+            : `<button class="btn primary small" data-act="open-line" ${p.length < 2 ? 'disabled' : ''}>Open line<small>${money(KIND[ui.layer].train)}</small></button>`) +
           `<button class="btn small" data-act="undo-stop">Undo</button><button class="btn small" data-act="cancel-line">Cancel</button>`
         : `<b>${f.name}</b><span class="hint">${f.tip}</span>`;
     } else if (ui.tool === 'inspect') {
@@ -131,15 +133,26 @@
     const p = ui.pending;
     if (p[p.length - 1] === sid) return;
     if (p.length) {
-      const prev = G.station(p[p.length - 1]);
+      const prev = G.station(p[p.length - 1]), first = G.station(p[0]);
       if (s.kind === 'metro' && prev.city !== s.city) { toast('A metro line stays inside one city.', 'bad'); return; }
-      if (!G.planLine(s.kind, [prev.id, sid])) { toast(`No ${s.kind === 'rail' ? 'track' : 'tunnel'} joins ${prev.name} and ${s.name} yet.`, 'bad'); return; }
-    }
-    p.push(sid);
+      // Extend from the end; if only the first stop is joined to it, extend from the start instead.
+      if (G.planLine(s.kind, [prev.id, sid])) p.push(sid);
+      else if (p.length > 1 && p[0] !== sid && G.planLine(s.kind, [sid, first.id])) p.unshift(sid);
+      else { toast(`No ${s.kind === 'rail' ? 'track' : 'tunnel'} joins ${prev.name} and ${s.name} yet.`, 'bad'); return; }
+    } else p.push(sid);
     ui.linePreview = p.length > 1 ? G.planLine(s.kind, p) : null;
     renderToolInfo();
   }
   function openPending() {
+    if (ui.editing) {
+      const L = G.lines.find(l => l.id === ui.editing);
+      const r = L ? G.editLine(L, ui.pending || []) : { ok: false, why: 'That line is gone.' };
+      if (!r.ok) { toast(r.why, 'bad'); return; }
+      toast(`Line updated: ${lineName(L)}`, 'good');
+      setTool('inspect');
+      select({ type: 'line', id: L.id });
+      return;
+    }
     const r = G.openLine(ui.layer, ui.pending || []);
     if (!r.ok) { toast(r.why, 'bad'); return; }
     toast(`${KIND[ui.layer].name} line opened: ${lineName(r.line)}`, 'good');
@@ -268,6 +281,7 @@
           <button class="btn small" data-act="rm-train" data-id="${L.id}" ${L.trains.length < 2 ? 'disabled' : ''}>Sell train</button>
           <button class="btn small" data-act="carriage" data-id="${L.id}" ${!G.tech.carriages || L.carriages >= MAX_CARRIAGES ? 'disabled' : ''}>Carriage<small>${money(K.carriage * L.trains.length)}</small></button>
           <button class="btn small" data-act="express" data-id="${L.id}" ${!G.tech.express || L.express ? 'disabled' : ''}>Express<small>${money(EXPRESS_PRICE)}</small></button>
+          <button class="btn small" data-act="edit-line" data-id="${L.id}" data-tipx="Add more stations: click them on the map, then Save line">Add stops</button>
           <button class="btn small" data-act="reroute" data-id="${L.id}">Re-route</button>
           <button class="btn danger small" data-act="close-line" data-id="${L.id}">Close</button>
         </div>
@@ -327,7 +341,7 @@
   function guideHTML() {
     return `<p><b>Join cities by rail, and build metros inside them.</b> Cities are the coloured patches, far apart across the map. Passengers you deliver survey more land: the dashed border moves out and new cities appear.</p>
       <h4>Surface: railways</h4>
-      <p>Place one <b>rail station</b> in each city, lay <b>rail track</b> between them and open a <b>rail line</b>. The map is mostly pale plains; darker ground costs more per tile (${['Plains', 'Meadow', 'Hills', 'Uplands', 'Mountains', 'Peaks'].map((n, i) => `${n} ${money(TRACK_BASE * TERRAIN[i + 1].mult)}`).join(', ')}), water needs bridges (${money(TRACK_BASE * TERRAIN[0].mult)}) and built-up city tiles cost 3×.</p>
+      <p>Place one <b>rail station</b> in each city, lay <b>rail track</b> between them and open a <b>rail line</b>. To add more cities to a line later, select the line and press <b>Add stops</b>, then click the new stations: they join at whichever end the track reaches. The map is mostly pale plains; darker ground costs more per tile (${['Plains', 'Meadow', 'Hills', 'Uplands', 'Mountains', 'Peaks'].map((n, i) => `${n} ${money(TRACK_BASE * TERRAIN[i + 1].mult)}`).join(', ')}), water needs bridges (${money(TRACK_BASE * TERRAIN[0].mult)}) and built-up city tiles cost 3×.</p>
       <h4>Underground: metros</h4>
       <p>Press <kbd>Tab</kbd> for the metro layer. <b>Metro stations</b> serve city tiles within 2, and <b>tunnels</b> cost ${money(METRO_BASE)} a tile whatever the ground. Metro lines earn fares on their own, and a metro stop right next to the rail station is an <b>interchange</b>: everyone on that metro system can then reach the trains, so the rail station gets many more passengers.</p>
       <h4>Junctions</h4>
@@ -348,8 +362,13 @@
     const res = { money: 'Not enough money.', locked: 'Not unlocked yet.', max: 'Already at the maximum.' };
     switch (a) {
       case 'open-line': openPending(); break;
-      case 'undo-stop': ui.pending?.pop(); ui.linePreview = ui.pending?.length > 1 ? G.planLine(ui.layer, ui.pending) : null; renderToolInfo(); break;
-      case 'cancel-line': ui.pending = null; ui.linePreview = null; renderToolInfo(); break;
+      case 'undo-stop': ui.pending?.pop(); if (!ui.pending?.length) ui.editing = null; ui.linePreview = ui.pending?.length > 1 ? G.planLine(ui.layer, ui.pending) : null; renderToolInfo(); break;
+      case 'cancel-line': ui.pending = null; ui.linePreview = null; ui.editing = null; renderToolInfo(); break;
+      case 'edit-line':
+        setLayer(L.kind); setTool('line');
+        ui.editing = L.id; ui.pending = L.stops.slice(); ui.pendingColor = L.color; ui.linePreview = L.path;
+        toast('Click stations to add to either end of the line, then Save line.');
+        renderToolInfo(); break;
       case 'line-from': { const s = G.station(id); setLayer(s.kind); setTool('line'); addStop(id); break; }
       case 'tool': setLayer(el.dataset.layer); setTool(el.dataset.tool); break;
       case 'sel-line': closePanel(); select({ type: 'line', id }); break;
@@ -525,7 +544,7 @@
     if (k === 'escape') {
       if (ui.panel) closePanel();
       else if (drag && drag.kind === 'track') { drag = null; ui.preview = null; }
-      else if (ui.pending) { ui.pending = null; ui.linePreview = null; renderToolInfo(); }
+      else if (ui.pending) { ui.pending = null; ui.linePreview = null; ui.editing = null; renderToolInfo(); }
       else if (ui.tool !== 'inspect') setTool('inspect');
       else select(null);
       return;

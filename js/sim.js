@@ -242,6 +242,14 @@ class Game {
     this.linesChanged();
     return { ok: true, line: L };
   }
+  // Change a line's stops (add cities at either end, or in between); trains restart on the new route.
+  editLine(L, stops) {
+    if (stops.length < 2) return { ok: false, why: 'A line needs at least two stations.' };
+    if (!this.planLine(L.kind, stops)) return { ok: false, why: 'Those stations are not all joined by track.' };
+    L.stops = stops.slice();
+    this.reroute(L);
+    return { ok: true, line: L };
+  }
   addTrain(L, free) {
     if (!free) {
       if (KIND[L.kind].train > this.money) return false;
@@ -355,8 +363,8 @@ class Game {
   rates(s) {
     const pop = this.world.cities[s.city].pop;
     if (!s.onLine) return { rate: 0, cap: 0 };
-    if (s.kind === 'metro') return { rate: pop * s.cover / 1500, cap: 30 + pop * s.cover / 6 };
-    return { rate: pop * s.cover / 900 * (1 + 0.2 * Math.max(0, s.reach - 2)), cap: 40 + pop * s.cover / 5 };
+    if (s.kind === 'metro') return { rate: pop * s.cover / 700, cap: 30 + pop * s.cover / 4 };
+    return { rate: pop * s.cover / 420 * (1 + 0.2 * Math.max(0, s.reach - 2)), cap: 40 + pop * s.cover / 3 };
   }
 
   // ---------- Simulation ----------
@@ -373,6 +381,22 @@ class Game {
     const decay = Math.pow(0.96, dt);
     for (const n of [this.rail, this.metro]) for (const c of n.clusters) for (const t of c.tiles) n.wait[t] *= decay;
     for (const tr of this.trains) this.stepTrain(tr, dt);
+    // Cities grow with their economy: fares earned there recently drive steady growth, and
+    // a city expands onto new tiles as its population passes each size step.
+    this._growT = (this._growT || 0) + dt;
+    if (this._growT >= 1) {
+      const k = this._growT; this._growT = 0;
+      let grew = [];
+      for (const c of this.world.cities) {
+        const econ = c.econ || 0;
+        c.econ = econ * Math.pow(0.97, k);
+        c.trade = econ / 33; // roughly fares per second over the last half minute
+        if (econ > 0) c.pop = Math.min(40000, c.pop * (1 + Math.min(0.0015, c.trade / 40000) * k));
+        const added = growCity(this.world, c);
+        if (added.length) { grew.push(...added); this.emit('grow', { city: c, tiles: added }); }
+      }
+      if (grew.length) this.linesChanged();
+    }
     while (this.paxTotal >= threshold(this.level)) this.levelUp();
   }
   levelUp() {
@@ -450,7 +474,8 @@ class Game {
       L.earned += rev; L.carried += tr.load;
       this.paxTotal += tr.load;
       const city = this.world.cities[s.city];
-      city.pop = Math.min(40000, city.pop + tr.load * (L.kind === 'rail' ? 0.3 : 0.05));
+      city.pop = Math.min(40000, city.pop + tr.load * (L.kind === 'rail' ? 0.45 : 0.15));
+      city.econ = (city.econ || 0) + rev;
       city.got += tr.load;
       this.events.push({ x: s.x, y: s.y, text: '+$' + rev, t: 0, kind: L.kind });
     }
@@ -475,7 +500,7 @@ class Game {
   serialize() {
     const pack = n => { const e = [], j = []; for (let t = 0; t < W * H; t++) { if (n.mask[t]) e.push(t, n.mask[t]); if (n.jl[t]) j.push(t, n.jl[t]); } return { e, j }; };
     return {
-      v: 2, seed: this.seed, money: Math.round(this.money), pax: this.paxTotal, level: this.level, time: Math.round(this.time),
+      v: 3, seed: this.seed, money: Math.round(this.money), pax: this.paxTotal, level: this.level, time: Math.round(this.time),
       nextLine: this.nextLine, nextStation: this.nextStation, goals: this.goalsDone, rail: pack(this.rail), metro: pack(this.metro),
       cities: this.world.cities.map(c => [Math.round(c.pop), c.got]),
       stations: this.stations.map(s => [s.id, s.kind, s.t, Math.round(s.waiting)]),
@@ -494,7 +519,7 @@ class Game {
       n.edges = e / 2;
       for (let i = 0; i < d.j.length; i += 2) n.jl[d.j[i]] = d.j[i + 1];
     }
-    s.cities.forEach((c, i) => { const ct = g.world.cities[i]; if (ct) { ct.pop = c[0]; ct.got = c[1] || 0; } });
+    s.cities.forEach((c, i) => { const ct = g.world.cities[i]; if (ct) { ct.pop = c[0]; ct.got = c[1] || 0; growCity(g.world, ct); } });
     for (const [id, kind, t, waiting] of s.stations) g.placeStation(kind, t, { free: true, id, waiting });
     for (const l of s.lines) {
       const L = g.makeLine(l.kind, l.stops, l.path, l);

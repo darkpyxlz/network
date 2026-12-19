@@ -68,6 +68,28 @@ const NAME_A = ['Ash', 'Bel', 'Cor', 'Dun', 'El', 'Fen', 'Gar', 'Hal', 'Ivel', '
 const NAME_B = ['ford', 'ton', 'bury', 'wick', 'field', 'ham', 'mouth', 'stead', 'vale', 'gate', 'by', 'holm', 'port',
   'well', 'moor', 'ridge', 'haven', 'dale', 'cross', 'stow', 'combe', 'ley', 'hurst', 'minster', 'thwaite', 'den'];
 
+const MAX_CITY_R = 9;
+// City radius from population: small towns are a few tiles, big cities spread toward MAX_CITY_R.
+const cityRadius = pop => Math.min(MAX_CITY_R, 0.8 + Math.sqrt(pop) / 22);
+
+// Claim the tiles the city's population now fills. Returns the newly claimed tiles.
+function growCity(world, c) {
+  const r = c.r = cityRadius(c.pop), cityAt = world.cityAt, added = [];
+  for (const [t, d] of c.cand) {
+    if (d >= r) break;
+    if (cityAt[t] === c.id) continue;
+    if (cityAt[t] >= 0) continue;
+    cityAt[t] = c.id; c.tiles.push(t); added.push(t);
+  }
+  if (added.length || !c.frac) {
+    // Residents are densest in the centre: frac maps tile -> share of the city's people.
+    let sum = 0;
+    const ws = c.tiles.map(t => { const w = Math.max(0.12, 1 - Math.hypot(t % W - c.x, ((t / W) | 0) - c.y) / (r + 1)); sum += w; return w; });
+    c.frac = new Map(c.tiles.map((t, i) => [t, ws[i] / sum]));
+  }
+  return added;
+}
+
 // The unlocked rectangle for a territory level. Grows every level until it covers the world.
 function boundsForLevel(level) {
   const w = Math.min(W, 64 + 30 * (level - 1)), h = Math.min(H, 42 + 20 * (level - 1));
@@ -152,20 +174,18 @@ function generateWorld(seed) {
   };
   const place = (x, y, pop) => {
     const id = cities.length;
-    const c = { id, x, y, t: y * W + x, name: nameOf(), pop, tint: CITY_TINTS[id % CITY_TINTS.length], tiles: [], got: 0 };
-    const r = c.r = 2.8 + Math.sqrt(pop) / 22;
-    for (let dy = -8; dy <= 8; dy++) for (let dx = -8; dx <= 8; dx++) {
+    const c = { id, x, y, t: y * W + x, name: nameOf(), pop, tint: CITY_TINTS[id % CITY_TINTS.length], tiles: [], got: 0, cand: [] };
+    // Every tile the city could ever cover, nearest first (with a little jitter for ragged edges).
+    for (let dy = -MAX_CITY_R; dy <= MAX_CITY_R; dy++) for (let dx = -MAX_CITY_R; dx <= MAX_CITY_R; dx++) {
       const tx = x + dx, ty = y + dy;
       if (tx < 0 || ty < 0 || tx >= W || ty >= H) continue;
       const t = ty * W + tx;
-      if (cityAt[t] >= 0 || (dx || dy) && (terrain[t] === T.WATER || terrain[t] === T.PEAK)) continue;
-      const d = Math.hypot(dx, dy) + (hash3(tx, ty, seed) - 0.5) * 1.6;
-      if (d < r) { cityAt[t] = id; c.tiles.push(t); }
+      if ((dx || dy) && (terrain[t] === T.WATER || terrain[t] === T.PEAK)) continue;
+      const d = dx || dy ? Math.hypot(dx, dy) + (hash3(tx, ty, seed) - 0.5) * 1.6 : -1;
+      if (d < MAX_CITY_R) c.cand.push([t, d]);
     }
-    // Residents are densest in the centre: frac maps tile -> share of the city's people.
-    let sum = 0;
-    const ws = c.tiles.map(t => { const w = Math.max(0.12, 1 - Math.hypot(t % W - x, ((t / W) | 0) - y) / (r + 1)); sum += w; return w; });
-    c.frac = new Map(c.tiles.map((t, i) => [t, ws[i] / sum]));
+    c.cand.sort((a, b) => a[1] - b[1]);
+    growCity({ cityAt }, c);
     cities.push(c);
     return c;
   };
@@ -173,11 +193,11 @@ function generateWorld(seed) {
   const b = boundsForLevel(1);
   for (let k = 0; k < 600 && !cities.length; k++) {
     const x = (W / 2 + (rnd() - 0.5) * 16) | 0, y = (H / 2 + (rnd() - 0.5) * 10) | 0;
-    if (okSpot(x, y, 0)) place(x, y, 4200);
+    if (okSpot(x, y, 0)) place(x, y, 1500);
   }
   for (let k = 0; k < 5000 && cities.length < 4; k++) {
     const x = b.x + 6 + ((rnd() * (b.w - 12)) | 0), y = b.y + 6 + ((rnd() * (b.h - 12)) | 0);
-    if (okSpot(x, y, 20)) place(x, y, 1000 + Math.round(rnd() * 2400));
+    if (okSpot(x, y, 20)) place(x, y, 450 + Math.round(rnd() * 700));
   }
   for (let k = 0; k < 9000 && cities.length < 90; k++) {
     const x = (rnd() * W) | 0, y = (rnd() * H) | 0;
@@ -185,7 +205,7 @@ function generateWorld(seed) {
     if (t === T.HILLS && rnd() > 0.4) continue;
     if (t === T.UPLANDS && rnd() > 0.15) continue;
     if (!okSpot(x, y, 24)) continue;
-    let pop = 400 + Math.round(rnd() ** 2.2 * 4200);
+    let pop = 300 + Math.round(rnd() ** 2.2 * 1800);
     if (rnd() < 0.1) pop = Math.round(pop * 2.5);
     place(x, y, pop);
   }

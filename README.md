@@ -4,7 +4,7 @@ A top-down 2D train network game on a pale grid. Open `index.html` in a browser;
 
 ## The loop
 
-1. **Cities are regions.** Each city is a tinted patch of tiles, like an ore deposit, and cities sit 20+ tiles apart.
+1. **Cities are regions that grow.** Each city is a tinted patch of tiles, like an ore deposit, and cities sit 20+ tiles apart. They start as small towns; passengers arriving and fares earned there make them grow, and they spread onto new tiles as they get bigger.
 2. **Surface layer: railways between cities.** Place one rail station per city, lay rail track across the terrain and open rail lines. The ground is mostly pale plains; darker shades (meadow, hills, uplands, mountains, peaks) cost more per tile, water needs bridges, and built-up city tiles cost 3×.
 3. **Underground layer: metros inside cities.** Press Tab. Metro stations serve the city tiles within 2; tunnels cost the same anywhere under the city. Metro lines earn their own fares.
 4. **Interchanges.** A metro stop next to the rail station brings everyone on that metro system to the trains, so a city's rail station can reach most of its people instead of just the 1-tile walk-in area.
@@ -15,6 +15,7 @@ A top-down 2D train network game on a pale grid. Open `index.html` in a browser;
 
 - `1`–`5` Inspect, Track, Station, Line, Bulldoze. `Tab` switches surface and metro. `Esc` cancels. `Enter` opens a pending line.
 - Drag with Inspect, or right-drag, to pan. Wheel or pinch to zoom. `WASD`/arrows pan. Click the minimap to jump.
+- To add cities to an existing line, select it and press **Add stops**, click the new stations (they join at whichever end the track reaches), then **Save line**.
 - `Space` pauses. `L` lines, `J` junctions, `O` goals, `G` guide. The game saves itself to local storage.
 
 ## Code
